@@ -28,26 +28,26 @@ jobs:
             os: windows-latest
             triplet: x64-windows
             suffix: 'windows-win64'
-            generator: 'Visual Studio 17 2022'
-            arch: '-A x64'
+            generator: 'Ninja'
+            msvc_arch: 'x64'
           - name: 'Windows x86'
             os: windows-latest
             triplet: x86-windows
             suffix: 'windows-win32'
-            generator: 'Visual Studio 17 2022'
-            arch: '-A Win32'
+            generator: 'Ninja'
+            msvc_arch: 'x86'
           - name: 'Linux x64'
             os: ubuntu-latest
             triplet: x64-linux
             suffix: 'linux-amd64'
             generator: 'Ninja'
             arch: ''
-          - name: 'Mac OSX x64'
+          - name: 'Mac OSX'
             os: macos-latest
             triplet: x64-osx
-            suffix: 'osx-amd64'
+            suffix: 'osx-universal'
             generator: 'Ninja'
-            arch: ''
+            arch: 'x86_64;arm64'
 
     steps:
       - name: Checkout
@@ -106,6 +106,12 @@ jobs:
           fi
           popd
 
+      - name: Setup MSVC toolchain
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
       - name: Configure
         shell: bash
         env:
@@ -116,14 +122,21 @@ jobs:
           echo "App version: ${APP_VERSION}"
           mkdir build
           mkdir install
+          # msvc-dev-cmd re-points VCPKG_ROOT at the VS-bundled vcpkg (a path
+          # with spaces, which then breaks the toolchain reference). Restore
+          # our bootstrapped C:/vcpkg for Windows so the toolchain resolves.
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            VCPKG_ROOT="C:/vcpkg"
+          fi
           if [ "$RUNNER_OS" == "Windows" ]; then
             cmake \
               -B ./build \
-              -G "${{ matrix.generator }}" ${{ matrix.arch }} \
+              -G "${{ matrix.generator }}" \
               -DCMAKE_INSTALL_PREFIX=./install \
               -DCMAKE_BUILD_TYPE=MinSizeRel \
               -DDOXYBOOK_TESTS=ON \
-              -DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake \
+              -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
+              -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
               .
           else
             cmake \
@@ -133,7 +146,8 @@ jobs:
               -DCMAKE_BUILD_TYPE=MinSizeRel \
               -DDOXYBOOK_TESTS=ON \
               -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
-              -DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake \
+              -DCMAKE_TOOLCHAIN_FILE="${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+              -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
               .
           fi
 
@@ -150,11 +164,7 @@ jobs:
       - name: Compile
         shell: bash
         run: |
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            cmake --build ./build --target INSTALL --config MinSizeRel
-          else
-            cmake --build ./build --target install --config MinSizeRel
-          fi
+          cmake --build ./build --target install --config MinSizeRel
 
       - name: List runtime dependencies
         shell: bash
@@ -195,9 +205,11 @@ jobs:
         id: changelog
         uses: requarks/changelog-action@v1
         if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         with:
           token: ${{ github.token }}
           tag: ${{ github.ref_name }}
+          ignoreInvalids: true
 
       - name: Release
         uses: ncipollo/release-action@v1

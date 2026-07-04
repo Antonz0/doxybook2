@@ -11,6 +11,7 @@
 #include <inja/inja.hpp>
 #include <set>
 #include <unordered_set>
+#include <filesystem>
 
 #ifdef _WIN32
 static const std::string SEPARATOR = "\\";
@@ -106,6 +107,18 @@ Doxybook2::Renderer::Renderer(const Config& config,
     env->add_callback("stripNamespace", 1, [](inja::Arguments& args) -> std::string {
         const auto arg = args.at(0)->get<std::string>();
         return Utils::stripNamespace(arg);
+    });
+    env->add_callback("displayTitle", 1, [](inja::Arguments& args) -> std::string {
+        const auto obj = args.at(0)->get<nlohmann::json>();
+        const auto kind = obj.value("kind", "");
+        if (kind == "file" || kind == "dir") {
+            return obj.value("name", "");
+        } else {
+            const auto title = obj.value("title", "");
+            const auto stripped = Utils::stripNamespace(title);
+            const auto parts = Utils::split(stripped, "::");
+            return parts.empty() ? stripped : parts.back();
+        }
     });
     env->add_callback("split", 2, [](inja::Arguments& args) -> nlohmann::json {
         const auto arg0 = args.at(0)->get<std::string>();
@@ -346,6 +359,26 @@ void Doxybook2::Renderer::render(const std::string& name, const std::string& pat
     }
 
     const auto absPath = Path::join(config.outputDir, path);
+
+    // Ensure output directory exists (create intermediate directories as needed)
+    {
+        const auto pos = absPath.find_last_of('/');
+        if (pos != std::string::npos) {
+            const auto dir = absPath.substr(0, pos);
+            if (!dir.empty()) {
+                try {
+                    std::error_code ec;
+                    std::filesystem::create_directories(std::filesystem::path(dir), ec);
+                    if (ec) {
+                        spdlog::debug("create_directories('{}') failed: {}", dir, ec.message());
+                    }
+                } catch (std::exception& e) {
+                    spdlog::debug("create_directories('{}') exception: {}", dir, e.what());
+                }
+            }
+        }
+    }
+
     if (config.debugTemplateJson) {
         std::ofstream dump(absPath + ".json");
         dump << data.dump(2);
